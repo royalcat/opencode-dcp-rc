@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim
 
-ARG V2=2.0.4
+ARG V2=2.4.4
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
     && rm -rf /var/lib/apt/lists/* \
     && npm install --prefix /opt/v2 @opencode/cli@${V2}

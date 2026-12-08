@@ -379,6 +379,12 @@ export class ProviderPayloadScrubber {
             if (Array.isArray(record.candidates)) {
                 return this.scrubGoogle(record, false)
             }
+            if (type === "error") {
+                // Terminal failure: no text to edit, but a later request must
+                // not inherit held-back stream state from this one.
+                this.streams.clear()
+                return false
+            }
             if (type.startsWith("response.")) {
                 return this.scrubResponses(record)
             }
@@ -463,7 +469,25 @@ export class ProviderPayloadScrubber {
         }
         let changed = false
         parts.forEach((part: any, index: number) => {
-            if (!part || typeof part !== "object" || typeof part.text !== "string") {
+            if (!part || typeof part !== "object") {
+                return
+            }
+            if (part.type === "refusal") {
+                if (typeof part.refusal === "string") {
+                    changed =
+                        assignText(
+                            part,
+                            "refusal",
+                            this.textFor(
+                                part.refusal,
+                                key ? `${key}:${index}:refusal` : undefined,
+                                complete,
+                            ),
+                        ) || changed
+                }
+                return
+            }
+            if (typeof part.text !== "string") {
                 return
             }
             if (part.type && !TEXT_PART_TYPES.has(part.type)) {
@@ -518,13 +542,21 @@ export class ProviderPayloadScrubber {
             case "response.output_text.delta":
                 return this.scrubField(record, "delta", key("text"))
             case "response.reasoning_text.delta":
+            // The Open Responses WebSocket protocol uses `reasoning.delta` for
+            // reasoning text and `reasoning_summary_text.delta` for summaries.
+            case "response.reasoning.delta":
                 return this.scrubField(record, "delta", key("reasoning"))
             case "response.reasoning_summary_text.delta":
                 return this.scrubField(record, "delta", key("summary"))
+            case "response.refusal.delta":
+                return this.scrubField(record, "delta", key("refusal"))
             case "response.output_text.done":
             case "response.reasoning_text.done":
+            case "response.reasoning.done":
             case "response.reasoning_summary_text.done":
                 return this.scrubField(record, "text", undefined, true)
+            case "response.refusal.done":
+                return this.scrubField(record, "refusal", undefined, true)
             case "response.content_part.added":
             case "response.content_part.done":
             case "response.reasoning_summary_part.added":
@@ -533,7 +565,9 @@ export class ProviderPayloadScrubber {
             case "response.output_item.added":
             case "response.output_item.done":
                 return this.scrubItems(record.item ? [record.item] : undefined)
-            case "response.completed": {
+            case "response.completed":
+            case "response.failed":
+            case "response.incomplete": {
                 const changed = this.scrubResponseObject(record.response)
                 this.streams.clear()
                 return changed
@@ -644,6 +678,50 @@ export class ProviderPayloadScrubber {
             }
         })
         return changed
+    }
+}
+
+/**
+ * Per-session scrubber for WebSocket provider frames. Session sockets carry
+ * JSON channel events (OpenAI Responses, or Chat Completions deltas) that have
+ * the same shape as their SSE counterparts, so the payload scrubber is reused
+ * with one stateful instance per session. A fresh model call resets the state;
+ * held-back partial tags must never bleed into the next response.
+ */
+export class WebSocketFrameScrubber {
+    private readonly sessions = new Map<string, ProviderPayloadScrubber>()
+
+    constructor(private readonly config: OutputScrubConfig) {}
+
+    reset(sessionID: string): void {
+        this.sessions.delete(sessionID)
+    }
+
+    /** Returns the replacement frame, or undefined when the frame is unchanged. */
+    scrub(sessionID: string, frame: string): string | undefined {
+        let payload: unknown
+        try {
+            payload = JSON.parse(frame)
+        } catch {
+            return undefined
+        }
+        if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+            return undefined
+        }
+        let scrubber = this.sessions.get(sessionID)
+        if (!scrubber) {
+            scrubber = new ProviderPayloadScrubber(this.config)
+            this.sessions.set(sessionID, scrubber)
+        }
+        try {
+            if (!scrubber.scrub(payload)) {
+                return undefined
+            }
+            return JSON.stringify(payload)
+        } catch {
+            // Scrubbing must never break the provider stream.
+            return undefined
+        }
     }
 }
 
@@ -837,10 +915,12 @@ export function wrapScrubResponse(response: any, config: OutputScrubConfig): any
 }
 
 /**
- * Best-effort registration of the response scrub hook. Applies to every session
- * request kind (primary, compaction, title, generate) through the shared HTTP
- * transport used by native provider packages. AI SDK providers are covered by
- * the language-model wrapper instead.
+ * Best-effort registration of the response scrub hooks. HTTP responses are
+ * covered through the shared transport used by native provider packages; AI SDK
+ * providers are covered by the language-model wrapper instead. Providers that
+ * use OpenCode's WebSocket transport (for example `opencode-go`) expose their
+ * channel events through `experimental.ws.*`; those frames are scrubbed before
+ * the provider driver observes them.
  */
 export async function installResponseScrubHook(
     ctx: Plugin.Context,
@@ -854,25 +934,49 @@ export async function installResponseScrubHook(
     if (!session || typeof session.hook !== "function") {
         return
     }
-    try {
-        await session.hook("http.response", async (event: any) => {
-            try {
-                const response = event?.response
-                if (!response || typeof response !== "object") {
-                    return
-                }
-                const wrapped = wrapScrubResponse(response, config)
-                if (wrapped !== response) {
-                    event.response = wrapped
-                }
-            } catch (error: any) {
-                logger.debug("DCP output scrub failed", { error: error?.message })
-            }
-        })
-        logger.debug("DCP output scrub hook installed")
-    } catch (error: any) {
-        logger.warn("DCP output scrub hook registration failed", { error: error?.message })
+    const websocket = new WebSocketFrameScrubber(config)
+    const register = async (name: string, callback: (event: any) => void) => {
+        try {
+            await session.hook(name, callback)
+            logger.debug(`DCP output scrub hook installed: ${name}`)
+        } catch (error: any) {
+            logger.warn(`DCP output scrub hook registration failed: ${name}`, {
+                error: error?.message,
+            })
+        }
     }
+    await register("http.response", async (event: any) => {
+        try {
+            const response = event?.response
+            if (!response || typeof response !== "object") {
+                return
+            }
+            const wrapped = wrapScrubResponse(response, config)
+            if (wrapped !== response) {
+                event.response = wrapped
+            }
+        } catch (error: any) {
+            logger.debug("DCP output scrub failed", { error: error?.message })
+        }
+    })
+    // The handshake runs once per model call, including reused sockets.
+    await register("experimental.ws.handshake", (event: any) => {
+        websocket.reset(typeof event?.sessionID === "string" ? event.sessionID : "")
+    })
+    await register("experimental.ws.receive", (event: any) => {
+        try {
+            const sessionID = typeof event?.sessionID === "string" ? event.sessionID : ""
+            if (typeof event?.frame !== "string") {
+                return
+            }
+            const frame = websocket.scrub(sessionID, event.frame)
+            if (frame !== undefined) {
+                event.frame = frame
+            }
+        } catch (error: any) {
+            logger.debug("DCP output scrub failed", { error: error?.message })
+        }
+    })
 }
 
 function isTextDelta(part: any): { family: string; field: string } | undefined {

@@ -9,6 +9,7 @@ import {
     AisdkPartScrubber,
     DcpStreamScrubber,
     ProviderPayloadScrubber,
+    WebSocketFrameScrubber,
     createSseScrubTransform,
     installResponseScrubHook,
     scrubJsonBody,
@@ -387,39 +388,291 @@ test("stripAisdkResultContent leaves tool calls untouched", () => {
     assert.equal(result.content[1]!.input, "<dcp-x>")
 })
 
-test("installResponseScrubHook wraps responses and respects the kill switch", async () => {
-    const handlers: Array<(event: any) => any> = []
+function hookRegistry() {
+    const hooks = new Map<string, Array<(event: any) => any>>()
     const ctx = {
         session: {
-            hook: async (_name: string, fn: (event: any) => any) => {
-                handlers.push(fn)
+            hook: async (name: string, fn: (event: any) => any) => {
+                hooks.set(name, [...(hooks.get(name) ?? []), fn])
             },
         },
     } as any
+    return { hooks, ctx }
+}
+
+test("installResponseScrubHook wraps HTTP and WebSocket output", async () => {
+    const { hooks, ctx } = hookRegistry()
     await installResponseScrubHook(ctx, { modelOutput: true, messageIds: false }, new Logger(false))
-    assert.equal(handlers.length, 1)
+    assert.equal(hooks.get("http.response")?.length, 1)
+    assert.equal(hooks.get("experimental.ws.handshake")?.length, 1)
+    assert.equal(hooks.get("experimental.ws.receive")?.length, 1)
+
     const original = new Response(JSON.stringify({ output_text: "hi <dcp-x>bye</dcp-x>" }), {
         headers: { "content-type": "application/json" },
     })
     const event: any = { response: original }
-    await handlers[0]!(event)
+    await hooks.get("http.response")![0]!(event)
     assert.notEqual(event.response, original)
     assert.equal((await event.response.json()).output_text, "hi ")
 
-    const disabled: Array<unknown> = []
-    const offCtx = {
-        session: {
-            hook: async (_name: string, fn: unknown) => {
-                disabled.push(fn)
-            },
-        },
-    } as any
+    const ws = hooks.get("experimental.ws.receive")![0]!
+    const frame: any = {
+        sessionID: "ses_a",
+        frame: JSON.stringify({
+            type: "response.output_text.delta",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            delta: "hi <dcp-x>bye</dcp-x>",
+        }),
+    }
+    await ws(frame)
+    assert.equal(JSON.parse(frame.frame).delta, "hi ")
+
+    const unchanged: any = { sessionID: "ses_a", frame: "not json" }
+    await ws(unchanged)
+    assert.equal(unchanged.frame, "not json")
+
+    const disabled = hookRegistry()
     await installResponseScrubHook(
-        offCtx,
+        disabled.ctx,
         { modelOutput: false, messageIds: false },
         new Logger(false),
     )
-    assert.equal(disabled.length, 0)
+    assert.equal(disabled.hooks.size, 0)
+})
+
+test("WebSocketFrameScrubber removes reminder blocks and id lines from Responses frames", () => {
+    const scrubber = new WebSocketFrameScrubber(ALL)
+    const text = `MOCK_OK\n\n${TURN_NUDGE}\n\n@521@`
+    const replaced = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.output_text.delta",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            delta: text,
+        }),
+    )
+    assert.ok(replaced)
+    const delta = JSON.parse(replaced!).delta
+    assert.ok(delta.startsWith("MOCK_OK"))
+    assert.equal(delta.includes("dcp-system-reminder"), false)
+    assert.equal(delta.includes("@521@"), false)
+})
+
+test("WebSocketFrameScrubber keeps tag state across frames and sessions", () => {
+    const scrubber = new WebSocketFrameScrubber(ALL)
+    const first = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.output_text.delta",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            delta: "MOCK_OK\n\n<dcp-system-rem",
+        }),
+    )
+    assert.ok(first)
+    assert.equal(JSON.parse(first!).delta, "MOCK_OK\n\n")
+
+    // A different session is unaffected by the partial tag held for ses_a.
+    assert.equal(
+        scrubber.scrub(
+            "ses_b",
+            JSON.stringify({
+                type: "response.output_text.delta",
+                item_id: "msg_2",
+                output_index: 0,
+                content_index: 0,
+                delta: "plain text",
+            }),
+        ),
+        undefined,
+    )
+
+    const second = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.output_text.delta",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            delta: "inder>\nbody\n</dcp-system-reminder>\n\n@521@",
+        }),
+    )
+    if (second) {
+        assert.equal(JSON.parse(second).delta.includes("dcp-system-reminder"), false)
+        assert.equal(JSON.parse(second).delta.includes("@521@"), false)
+    }
+
+    // The handshake reset drops the held state.
+    scrubber.reset("ses_a")
+    assert.equal(
+        scrubber.scrub(
+            "ses_a",
+            JSON.stringify({
+                type: "response.output_text.delta",
+                item_id: "msg_1",
+                output_index: 0,
+                content_index: 0,
+                delta: "plain text",
+            }),
+        ),
+        undefined,
+    )
+})
+
+test("WebSocketFrameScrubber scrubs reasoning and refusal frames", () => {
+    const scrubber = new WebSocketFrameScrubber(ALL)
+    const reasoning = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.reasoning.delta",
+            item_id: "rs_1",
+            output_index: 0,
+            delta: `think <dcp-system-reminder>hidden</dcp-system-reminder> done`,
+        }),
+    )
+    assert.ok(reasoning)
+    assert.equal(JSON.parse(reasoning!).delta.includes("hidden"), false)
+
+    const reasoningDone = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.reasoning.done",
+            item_id: "rs_1",
+            output_index: 0,
+            text: `done <dcp-x>hidden</dcp-x>`,
+        }),
+    )
+    assert.ok(reasoningDone)
+    assert.equal(JSON.parse(reasoningDone!).text, "done ")
+
+    const refusal = scrubber.scrub(
+        "ses_a",
+        JSON.stringify({
+            type: "response.refusal.delta",
+            item_id: "msg_2",
+            output_index: 0,
+            delta: "no <dcp-x>hidden</dcp-x>",
+        }),
+    )
+    assert.ok(refusal)
+    assert.equal(JSON.parse(refusal!).delta.includes("hidden"), false)
+})
+
+test("WebSocketFrameScrubber scrubs a complete Responses stream", () => {
+    const scrubber = new WebSocketFrameScrubber(ALL)
+    const text = [
+        "MOCK_OK",
+        "",
+        "<dcp-system-reminder>",
+        "Echoed reminder body.",
+        "</dcp-system-reminder>",
+        "",
+        "@521@",
+    ].join("\n")
+    const events = [
+        { type: "response.created", response: { status: "in_progress", output: [] } },
+        {
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { id: "msg_1", type: "message", content: [] },
+        },
+        {
+            type: "response.content_part.added",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            part: { type: "output_text", text: "", annotations: [] },
+        },
+        {
+            type: "response.output_text.delta",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            delta: text,
+        },
+        {
+            type: "response.output_text.done",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            text,
+        },
+        {
+            type: "response.content_part.done",
+            item_id: "msg_1",
+            output_index: 0,
+            content_index: 0,
+            part: { type: "output_text", text, annotations: [] },
+        },
+        {
+            type: "response.output_item.done",
+            output_index: 0,
+            item: {
+                id: "msg_1",
+                type: "message",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text, annotations: [] }],
+            },
+        },
+        {
+            type: "response.completed",
+            response: {
+                status: "completed",
+                output: [
+                    {
+                        id: "msg_1",
+                        type: "message",
+                        role: "assistant",
+                        status: "completed",
+                        content: [{ type: "output_text", text, annotations: [] }],
+                    },
+                ],
+            },
+        },
+    ]
+    const visible: string[] = []
+    for (const event of events) {
+        const frame = scrubber.scrub("ses_a", JSON.stringify(event))
+        if (!frame) {
+            continue
+        }
+        const parsed = JSON.parse(frame)
+        if (parsed.delta) visible.push(parsed.delta)
+        if (parsed.text) visible.push(parsed.text)
+        if (parsed.part?.text) visible.push(parsed.part.text)
+        if (parsed.item?.content?.[0]?.text) visible.push(parsed.item.content[0].text)
+        if (parsed.response?.output?.[0]?.content?.[0]?.text) {
+            visible.push(parsed.response.output[0].content[0].text)
+        }
+    }
+    const joined = visible.join("\n")
+    assert.ok(joined.includes("MOCK_OK"))
+    assert.equal(joined.includes("dcp-system-reminder"), false)
+    assert.equal(joined.includes("Echoed reminder body"), false)
+    assert.equal(joined.includes("@521@"), false)
+})
+
+test("WebSocketFrameScrubber leaves tool arguments and malformed frames alone", () => {
+    const scrubber = new WebSocketFrameScrubber(ALL)
+    const tool = JSON.stringify({
+        type: "response.function_call_arguments.delta",
+        item_id: "fc_1",
+        output_index: 0,
+        delta: "<dcp-system-reminder>keep</dcp-system-reminder>",
+    })
+    assert.equal(scrubber.scrub("ses_a", tool), undefined)
+    assert.equal(scrubber.scrub("ses_a", "not json"), undefined)
+    assert.equal(scrubber.scrub("ses_a", JSON.stringify(["array"])), undefined)
+    assert.equal(
+        scrubber.scrub("ses_a", JSON.stringify({ type: "response.created", response: {} })),
+        undefined,
+    )
 })
 
 const TURN_BODY = TURN_NUDGE.replace(/<\/?dcp[^>]*>/g, "").trim()

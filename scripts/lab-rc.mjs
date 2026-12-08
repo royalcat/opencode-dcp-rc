@@ -35,7 +35,7 @@ execFileSync(
         `type=bind,source=${artifacts},target=/artifacts,readonly`,
         "--mount",
         `type=bind,source=${join(repo, "tests/lab")},target=/test,readonly`,
-        "dcp-lab:2.0.4",
+        "dcp-lab:2.4.4",
         "node",
         "/test/rc-run.mjs",
     ],

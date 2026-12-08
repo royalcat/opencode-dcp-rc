@@ -5,7 +5,7 @@ Working notes for agents and developers in this repository.
 ## Project
 
 - `@royalcat/opencode-dcp-rc` is a fork of [DCP](https://github.com/Tarquinen/opencode-dynamic-context-pruning)
-  (upstream v3.2.0, commit `f8232fde`), maintained by RoyalCat. Current version: **4.4.1**.
+  (upstream v3.2.0, commit `f8232fde`), maintained by RoyalCat. Current version: **4.4.3**.
 - `rc` = **RoyalCat** (fork owner initials). It is _not_ "release candidate": do not
   name versions `x.y.z-rc.N`.
 - Purpose: Make a fully local OpenCode **V2** plugin, with the plugin's internals invisible to the user.
@@ -132,7 +132,10 @@ check, typecheck, build, test, `npm audit`.
     usage through two paths: the `aisdk.language` hook (wraps the resolved language model
     and reads AI SDK v3 usage from `doStream`/`doGenerate`) for AI SDK provider packages,
     and the `http.response` hook (parses the raw body of `kind === "generate"` requests)
-    for native `@opencode/ai/providers/*` packages. Attribution goes through the call id
+    for native `@opencode/ai/providers/*` packages. Request and response clones are
+    decompressed (`gzip`/`zstd`) before scanning: `opencode-go` and the OpenCode
+    provider gzip request bodies, which hides the marker from a naive text scan.
+    Attribution goes through the call id
     in the marker (`[[DCP-RC-SUMMARY:<callId>]]`): the tracker
     (`createCompressionUsageTracker`) is created once per plugin setup,
     `recordEstimatedInput` stores the generate-hook prompt estimate, and
@@ -150,8 +153,14 @@ check, typecheck, build, test, `npm audit`.
 12. Response scrubbing lives in `lib/v2/scrub.ts`. Models sometimes echo injected
     reminders or ID tags into visible replies; the plugin wraps model responses and
     removes those echoes before OpenCode stores or displays them. SSE/JSON bodies on
-    the `http.response` hook (OpenAI Responses/Chat, Anthropic, Google) and AI SDK
-    text/reasoning parts are covered; tool-call arguments are never touched.
+    the `http.response` hook (OpenAI Responses/Chat, Anthropic, Google), AI SDK
+    text/reasoning parts, and WebSocket channel frames on `experimental.ws.receive`
+    are covered; tool-call arguments are never touched. The WS scrubber keeps one
+    `ProviderPayloadScrubber` per session and resets it on `experimental.ws.handshake`
+    (which runs once per model call, including reused sockets), so held-back partial
+    tags never bleed across responses. WebSocket frames are JSON channel events
+    (OpenAI Responses, Chat Completions, refusals, reasoning), the same shapes the
+    SSE scrubber parses.
     `lib/nudge-echoes.ts` recognizes the bundled turn/iteration/context-limit nudge
     heads and the `Compressed block context:` guidance as whole lines, so untagged
     copies (and repeated guidance tails) are removed too; the same pass runs on
@@ -165,7 +174,7 @@ check, typecheck, build, test, `npm audit`.
     default `true`) and the request-side `stripHallucinations` pass. The legacy
     `compress.scrubModelOutput` / `compress.scrubMessageIds` keys are deprecated
     aliases; new keys win in the same config layer. Forward-only: existing stored
-    copies are not rewritten, and WebSocket-transport providers are not covered.
+    copies are not rewritten.
 
 13. Prompt text lives in `lib/prompts/`: `system.ts` (system prompt, injected on every
     request), `compress-rc.ts` (the rc `compress` tool description), the `*-nudge.ts`
@@ -237,11 +246,12 @@ was fixed; the rest is deliberately deferred.
 ## Testing notes
 
 - Unit tests use `node:test` via `tsx`: `node --import tsx --test tests/*.test.ts`.
-- `npm run lab:rc` needs Docker image `dcp-lab:2.0.4` (built from
-  `tests/lab/Dockerfile`: OpenCode V2 2.0.4). It builds and packs the fork, then runs
-  `tests/lab/rc-run.mjs` against a mock provider inside the container. Result JSON
-  looks like
-  `{"mode":"rc","hiddenSummaryRequest":true,"compressionApplied":true,"summaryRequestHasTools":true,"outputScrubbed":true,...}`.
+- `npm run lab:rc` needs Docker image `dcp-lab:2.4.4` (built from
+  `tests/lab/Dockerfile`: OpenCode V2 2.4.4; the WebSocket receive hook and
+  `opencode-go` transport behavior live in 2.4.x). It builds and packs the fork, then
+  runs `tests/lab/rc-run.mjs` against a mock provider for both `http` and `websocket`
+  transports. Result JSON looks like
+  `{"mode":"rc","hiddenSummaryRequest":true,"compressionApplied":true,"summaryRequestHasTools":true,"outputScrubbed":true,"transports":[{"transport":"http",...},{"transport":"websocket",...}]}`.
   Lab output goes to `/tmp/opencode/dcp-lab-rc/<timestamp>/`.
 - `tests/compression-usage.test.ts` covers provider usage normalization
   (`normalizeProviderUsage`), HTTP body parsing (`parseProviderUsageFromBody`: OpenAI

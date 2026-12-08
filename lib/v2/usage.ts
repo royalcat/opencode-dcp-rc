@@ -391,6 +391,53 @@ export function parseProviderUsageFromBody(body: string): CompressionUsage | und
     return usageFromAccumulator(acc)
 }
 
+type Zlib = typeof import("node:zlib")
+
+function nodeZlib(): Zlib | undefined {
+    return (globalThis as any)?.process?.getBuiltinModule?.("node:zlib") as Zlib | undefined
+}
+
+/** Decode a body that may be compressed by the provider transport. */
+function decodeBody(buffer: ArrayBuffer, encoding: string | null): Uint8Array {
+    const bytes = new Uint8Array(buffer)
+    const normalized = encoding?.split(",")[0]?.trim().toLowerCase()
+    if (normalized !== "gzip" && normalized !== "zstd") {
+        return bytes
+    }
+    try {
+        const zlib = nodeZlib()
+        if (normalized === "gzip" && typeof zlib?.gunzipSync === "function") {
+            return zlib.gunzipSync(bytes)
+        }
+        if (normalized === "zstd" && typeof zlib?.zstdDecompressSync === "function") {
+            return zlib.zstdDecompressSync(bytes)
+        }
+    } catch {
+        // Malformed or unsupported compression: fall back to the raw bytes.
+    }
+    return bytes
+}
+
+/**
+ * Read a cloned Request/Response body as text. `opencode-go` and the OpenCode
+ * provider gzip their request bodies, and some transports use zstd; the local
+ * marker and provider usage are only visible after decompression.
+ */
+async function bodyText(value: any): Promise<string | undefined> {
+    if (!value || typeof value.clone !== "function") {
+        return undefined
+    }
+    try {
+        const clone = value.clone()
+        const buffer = (await clone.arrayBuffer()) as ArrayBuffer
+        const headers = value.headers
+        const encoding = typeof headers?.get === "function" ? headers.get("content-encoding") : null
+        return new TextDecoder().decode(decodeBody(buffer, encoding))
+    } catch {
+        return undefined
+    }
+}
+
 /**
  * Best-effort capture of provider usage from the raw HTTP response of the
  * hidden summary request. Needed for native `@opencode/ai` provider packages,
@@ -419,14 +466,14 @@ export async function installHttpUsageHook(
                 if (!request || typeof request.clone !== "function") {
                     return
                 }
-                const callId = extractSummaryCallId(await request.clone().text())
+                const callId = extractSummaryCallId((await bodyText(request)) ?? "")
                 if (!callId) {
                     return
                 }
                 if (!response || typeof response.clone !== "function") {
                     return
                 }
-                const usage = parseProviderUsageFromBody(await response.clone().text())
+                const usage = parseProviderUsageFromBody((await bodyText(response)) ?? "")
                 if (usage) {
                     tracker.recordProvider(callId, usage)
                     logger.debug("Compression usage captured from http response", {

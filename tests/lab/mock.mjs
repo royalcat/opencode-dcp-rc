@@ -143,11 +143,14 @@ export async function createMock(WebSocketServer) {
         }
         if (text.includes("You MUST summarize the conversation above"))
             return events("## Objective\nDCP_NATIVE_SUMMARY: preserve the completed test work.")
+        if (text.includes("Reply with only the title")) return events("Lab title")
         if (!tool || text.includes("LAB_SUMMARY") || text.includes("function_call_output"))
             return events()
+        // The system prompt contains example refs, so the last injected ID is
+        // the one from the user message the model is meant to select.
         const ref =
-            text.match(/@[1-9]\d*@/)?.[0] ??
-            text.match(/<dcp-message-id[^>]*>(m\d+)<\/dcp-message-id>/)?.[1]
+            [...text.matchAll(/@[1-9]\d*@/g)].at(-1)?.[0] ??
+            [...text.matchAll(/<dcp-message-id[^>]*>(m\d+)<\/dcp-message-id>/g)].at(-1)?.[1]
         if (!ref) return events("MISSING_DCP_IDS")
         const idsSchema = tool.parameters?.properties?.ids
         debug.push({ kind: "compress", ref, idsSchema: !!idsSchema })

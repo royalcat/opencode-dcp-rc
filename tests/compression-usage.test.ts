@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { gzipSync } from "node:zlib"
 import {
     addCompressionUsage,
     addCompressionUsageTotals,
@@ -8,7 +9,12 @@ import {
     normalizeCompressionUsageTotals,
     normalizeProviderUsage,
 } from "../lib/compress/usage"
-import { parseProviderUsageFromBody } from "../lib/v2/usage"
+import { Logger } from "../lib/logger"
+import {
+    createCompressionUsageTracker,
+    installHttpUsageHook,
+    parseProviderUsageFromBody,
+} from "../lib/v2/usage"
 
 test("normalizeProviderUsage reads the AI SDK v3 usage shape", () => {
     const usage = normalizeProviderUsage({
@@ -150,6 +156,110 @@ test("parseProviderUsageFromBody reads Google usageMetadata and rejects usage-fr
     assert.equal(parseProviderUsageFromBody('{"id":"x","choices":[]}'), undefined)
     assert.equal(parseProviderUsageFromBody(""), undefined)
     assert.equal(parseProviderUsageFromBody("data: [DONE]"), undefined)
+})
+
+function hookRegistry() {
+    const hooks = new Map<string, Array<(event: any) => any>>()
+    const ctx = {
+        session: {
+            hook: async (name: string, fn: (event: any) => any) => {
+                hooks.set(name, [...(hooks.get(name) ?? []), fn])
+            },
+        },
+    } as any
+    return { hooks, ctx }
+}
+
+function usageStream(): string {
+    return [
+        `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "ok" })}`,
+        "",
+        `data: ${JSON.stringify({
+            type: "response.completed",
+            response: {
+                usage: {
+                    input_tokens: 120,
+                    output_tokens: 7,
+                    input_tokens_details: { cached_tokens: 20 },
+                    output_tokens_details: { reasoning_tokens: 2 },
+                },
+            },
+        })}`,
+        "",
+        "data: [DONE]",
+        "",
+    ].join("\n")
+}
+
+test("installHttpUsageHook reads a gzipped hidden-summary request", async () => {
+    const { hooks, ctx } = hookRegistry()
+    const tracker = createCompressionUsageTracker()
+    await installHttpUsageHook(ctx, tracker, new Logger(false))
+    const handler = hooks.get("http.response")?.[0]
+    assert.ok(handler)
+
+    const marker = "[[DCP-RC-SUMMARY:call-gzip]]"
+    const request = new Request("http://provider.test/v1/responses", {
+        method: "POST",
+        headers: { "content-encoding": "gzip", "content-type": "application/json" },
+        body: gzipSync(JSON.stringify({ input: [{ role: "user", content: marker }] })),
+    })
+    const response = new Response(usageStream(), {
+        headers: { "content-type": "text/event-stream" },
+    })
+
+    await handler!({ kind: "generate", request, response })
+    const usage = tracker.resolve("call-gzip", "")
+    assert.equal(usage?.source, "provider")
+    assert.equal(usage?.inputTokens, 120)
+    assert.equal(usage?.outputTokens, 7)
+    assert.equal(usage?.cacheReadTokens, 20)
+    assert.equal(usage?.reasoningTokens, 2)
+})
+
+test("installHttpUsageHook reads a zstd hidden-summary request when available", async (t) => {
+    const zlib = (process as any).getBuiltinModule?.("node:zlib") as
+        | typeof import("node:zlib")
+        | undefined
+    if (typeof zlib?.zstdCompressSync !== "function") {
+        t.skip("node:zlib has no zstd support")
+        return
+    }
+    const { hooks, ctx } = hookRegistry()
+    const tracker = createCompressionUsageTracker()
+    await installHttpUsageHook(ctx, tracker, new Logger(false))
+    const handler = hooks.get("http.response")?.[0]
+    assert.ok(handler)
+
+    const marker = "[[DCP-RC-SUMMARY:call-zstd]]"
+    const request = new Request("http://provider.test/v1/responses", {
+        method: "POST",
+        headers: { "content-encoding": "zstd", "content-type": "application/json" },
+        body: zlib.zstdCompressSync(JSON.stringify({ input: [{ role: "user", content: marker }] })),
+    })
+    const response = new Response(usageStream(), {
+        headers: { "content-type": "text/event-stream" },
+    })
+
+    await handler!({ kind: "generate", request, response })
+    assert.equal(tracker.resolve("call-zstd", "")?.source, "provider")
+})
+
+test("installHttpUsageHook ignores malformed compressed bodies", async () => {
+    const { hooks, ctx } = hookRegistry()
+    const tracker = createCompressionUsageTracker()
+    await installHttpUsageHook(ctx, tracker, new Logger(false))
+    const handler = hooks.get("http.response")?.[0]
+    assert.ok(handler)
+
+    const request = new Request("http://provider.test/v1/responses", {
+        method: "POST",
+        headers: { "content-encoding": "gzip", "content-type": "application/json" },
+        body: "not actually gzip",
+    })
+    const response = new Response("not json", { headers: { "content-type": "text/plain" } })
+    await handler!({ kind: "generate", request, response })
+    assert.equal(tracker.resolve("call-missing", ""), undefined)
 })
 
 test("persisted usage totals load with backward-compatible defaults", () => {

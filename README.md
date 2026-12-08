@@ -160,9 +160,9 @@ config layer.
 - If the host rejects nested generation, the `compress` call fails visibly and the
   selection is left uncompressed so it can be retried.
 - Output scrubbing covers HTTP provider responses (OpenAI Responses/Chat,
-  Anthropic, Google) and the AI SDK text/reasoning path. Providers using the
-  experimental WebSocket transport are not covered, and copies already stored
-  before upgrading are not rewritten.
+  Anthropic, Google), the AI SDK text/reasoning path, and the experimental
+  WebSocket transport used by providers such as OpenCode Go. Copies already
+  stored before upgrading are not rewritten.
 - Forked from DCP v3.2.0. Upstream is AGPL-3.0-or-later; this fork keeps the
   same license and attribution (see `LICENSE`).
 

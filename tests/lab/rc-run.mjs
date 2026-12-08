@@ -25,8 +25,8 @@ const require = createRequire(join("/lab/plugins", "package.json"))
 const { WebSocketServer } = require("ws")
 const mock = await createMock(WebSocketServer)
 
-try {
-    const root = "/lab/rc"
+async function scenario(transport) {
+    const root = join("/lab", `rc-${transport}`)
     const directory = join(root, "project")
     const config = join(root, "config", "opencode")
     const logs = join(root, "logs")
@@ -43,10 +43,9 @@ try {
                 lab: {
                     package: "@opencode/ai/providers/openai/responses",
                     env: ["LAB_API_KEY"],
-                    settings: { baseURL: mock.url },
+                    settings: { baseURL: mock.url, transport },
                     models: {
                         "gpt-5.4": {
-                            transport: "http",
                             compaction: { mode: "local" },
                             limit: { context: 200000, output: 32000 },
                         },
@@ -79,6 +78,7 @@ try {
     const cli = "/opt/v2/node_modules/.bin/opencode2"
 
     const start1 = mock.requests.length
+    const debugStart1 = mock.debug.length
     const first = await run(
         cli,
         [
@@ -92,21 +92,34 @@ try {
         ],
         { cwd: directory, env, record: join(root, "run1") },
     )
-    assert.ok(first.includes("MOCK_OK"), "first run did not return the mock response")
+    assert.ok(first.includes("MOCK_OK"), `${transport}: first run did not return MOCK_OK`)
 
-    const sent1 = mock.requests.slice(start1).filter((request) => request.transport === "http")
+    const sent1 = mock.requests.slice(start1)
     await writeFile(join(root, "debug-requests-run1.json"), JSON.stringify(sent1, null, 2))
-    await writeFile(join(root, "debug-mock-run1.json"), JSON.stringify(mock.debug, null, 2))
+    await writeFile(
+        join(root, "debug-mock-run1.json"),
+        JSON.stringify(mock.debug.slice(debugStart1), null, 2),
+    )
+    const primary1 = sent1.filter(
+        (request) =>
+            request.transport === transport &&
+            request.body.tools?.some((tool) => tool.name === "compress"),
+    )
+    assert.ok(primary1.length > 0, `${transport}: no primary request captured in the first run`)
     const summaryRequest = sent1.find((request) =>
         JSON.stringify(request.body).includes("[[DCP-RC-SUMMARY"),
     )
-    assert.ok(summaryRequest, "hidden summary request was not issued")
+    assert.ok(summaryRequest, `${transport}: hidden summary request was not issued`)
     // The Zen free tier rejects tool-less requests as out-of-origin, so the
     // hidden summary request must carry the session's tool set.
     const summaryRequestTools = summaryRequest.body.tools?.length ?? 0
-    assert.ok(summaryRequestTools > 0, "hidden summary request was sent without tools")
+    assert.ok(
+        summaryRequestTools > 0,
+        `${transport}: hidden summary request was sent without tools`,
+    )
 
     const start2 = mock.requests.length
+    const debugStart2 = mock.debug.length
     const second = await run(
         cli,
         [
@@ -121,69 +134,90 @@ try {
         ],
         { cwd: directory, env, record: join(root, "run2") },
     )
-    assert.ok(second.includes("MOCK_OK"), "second run did not return the mock response")
+    assert.ok(second.includes("MOCK_OK"), `${transport}: second run did not return MOCK_OK`)
 
-    const sent2 = mock.requests.slice(start2).filter((request) => request.transport === "http")
+    const sent2 = mock.requests.slice(start2)
     await writeFile(join(root, "debug-requests-run2.json"), JSON.stringify(sent2, null, 2))
-    await writeFile(join(root, "debug-mock-run2.json"), JSON.stringify(mock.debug, null, 2))
-    const primary2 = sent2.filter((request) =>
-        request.body.tools?.some((tool) => tool.name === "compress"),
+    await writeFile(
+        join(root, "debug-mock-run2.json"),
+        JSON.stringify(mock.debug.slice(debugStart2), null, 2),
     )
-    assert.ok(primary2.length > 0, "no primary request captured in the second run")
+    const primary2 = sent2.filter(
+        (request) =>
+            request.transport === transport &&
+            request.body.tools?.some((tool) => tool.name === "compress"),
+    )
+    assert.ok(primary2.length > 0, `${transport}: no primary request captured in the second run`)
     const wire2 = JSON.stringify(primary2[0].body.input)
-    assert.match(wire2, /LAB_SUMMARY/, "compressed summary missing from the second run context")
+    assert.match(wire2, /LAB_SUMMARY/, `${transport}: compressed summary missing from run two`)
     assert.ok(
         !wire2.includes("OLD_PAYLOAD"),
-        "compressed source is still present in the second run",
+        `${transport}: compressed source is still present in the second run`,
     )
     assert.ok(
         !wire2.includes("Echoed reminder body"),
-        "scrubbed reminder body persisted into stored session history",
+        `${transport}: scrubbed reminder body persisted into stored session history`,
     )
 
     // Transparency: the compress tool call is visible, the hidden prompt is not.
     const visible = `${first}\n${second}`
-    assert.match(visible, /compress/, "compress tool call is not visible in the CLI output")
-    assert.ok(!visible.includes("SLEEV-SUMMARY"), "hidden summary prompt leaked into user output")
-    assert.ok(!visible.includes("[[DCP-RC-SUMMARY"), "hidden marker leaked into user output")
+    assert.match(visible, /compress/, `${transport}: compress tool call is not visible`)
+    assert.ok(!visible.includes("SLEEV-SUMMARY"), `${transport}: hidden summary prompt leaked`)
+    assert.ok(!visible.includes("[[DCP-RC-SUMMARY"), `${transport}: hidden marker leaked`)
     const reminderScrubbed =
         !visible.includes("dcp-system-reminder") &&
         !visible.includes("Echoed reminder body") &&
         !visible.includes("Evaluate the conversation for compressible ranges") &&
         !visible.includes("@521@")
-    assert.ok(reminderScrubbed, "scrubbed reminder leaked into user output")
+    assert.ok(reminderScrubbed, `${transport}: scrubbed reminder leaked into user output`)
 
-    // Compression-request usage: provider telemetry from the mock is authoritative.
+    // Compression-request usage: provider telemetry when the hidden request used
+    // HTTP; the WS path currently records the local estimate.
     const stateDir = join(root, "data", "opencode", "storage", "plugin", "dcp")
     const stateFiles = await readdir(stateDir)
     const usage = stateFiles.length
         ? (JSON.parse(await readFile(join(stateDir, stateFiles[0]), "utf8"))?.stats
               ?.compressionUsage ?? null)
         : null
-    assert.ok(usage, "compression usage was not persisted")
-    assert.ok(usage.calls >= 1, "no compression requests were recorded")
-    assert.ok(usage.inputTokens > 0, "no compression input tokens were recorded")
-    assert.ok(usage.outputTokens > 0, "no compression output tokens were recorded")
-    assert.equal(
-        usage.providerCalls,
-        usage.calls,
-        "compression usage was not captured from provider telemetry",
-    )
-    assert.equal(usage.inputTokens, 100 * usage.calls)
-    assert.equal(usage.outputTokens, 5 * usage.calls)
+    assert.ok(usage, `${transport}: compression usage was not persisted`)
+    assert.ok(usage.calls >= 1, `${transport}: no compression requests were recorded`)
+    assert.ok(usage.inputTokens > 0, `${transport}: no compression input tokens were recorded`)
+    assert.ok(usage.outputTokens > 0, `${transport}: no compression output tokens were recorded`)
+    if (summaryRequest.transport === "http") {
+        assert.equal(
+            usage.providerCalls,
+            usage.calls,
+            `${transport}: compression usage was not captured from provider telemetry`,
+        )
+        assert.equal(usage.inputTokens, 100 * usage.calls)
+        assert.equal(usage.outputTokens, 5 * usage.calls)
+    }
 
+    return {
+        transport,
+        hiddenSummaryRequest: true,
+        compressionApplied: true,
+        summaryRequestHasTools: summaryRequestTools > 0,
+        summaryRequestTransport: summaryRequest.transport,
+        primaryRequestsRun1: primary1.length,
+        primaryRequestsRun2: primary2.length,
+        compressionUsage: usage,
+        outputScrubbed: reminderScrubbed,
+    }
+}
+
+const results = []
+try {
+    for (const transport of ["http", "websocket"]) results.push(await scenario(transport))
+    const all = (key) => results.every((result) => result[key])
     console.log(
         JSON.stringify({
             mode: "rc",
-            hiddenSummaryRequest: true,
-            compressionApplied: true,
-            summaryRequestHasTools: summaryRequestTools > 0,
-            primaryRequestsRun1: sent1.filter((request) =>
-                request.body.tools?.some((tool) => tool.name === "compress"),
-            ).length,
-            primaryRequestsRun2: primary2.length,
-            compressionUsage: usage,
-            outputScrubbed: reminderScrubbed,
+            hiddenSummaryRequest: all("hiddenSummaryRequest"),
+            compressionApplied: all("compressionApplied"),
+            summaryRequestHasTools: all("summaryRequestHasTools"),
+            outputScrubbed: all("outputScrubbed"),
+            transports: results,
         }),
     )
 } finally {
