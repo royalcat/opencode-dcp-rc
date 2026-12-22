@@ -106,8 +106,15 @@ function resolveContextTokenLimit(
         return Math.round((clampedPercent / 100) * state.modelContextLimit)
     }
 
+    const subagent = state.isSubAgent
     const modelLimits =
-        threshold === "max" ? config.compress.modelMaxLimits : config.compress.modelMinLimits
+        threshold === "max"
+            ? subagent
+                ? config.compress.subagentModelMaxLimits
+                : config.compress.modelMaxLimits
+            : subagent
+              ? config.compress.subagentModelMinLimits
+              : config.compress.modelMinLimits
     if (modelLimits && providerId !== undefined && modelId !== undefined) {
         const providerModelId = `${providerId}/${modelId}`
         const modelLimit = modelLimits[providerModelId]
@@ -117,7 +124,13 @@ function resolveContextTokenLimit(
     }
 
     const globalLimit =
-        threshold === "max" ? config.compress.maxContextLimit : config.compress.minContextLimit
+        threshold === "max"
+            ? subagent
+                ? config.compress.subagentMaxContextLimit
+                : config.compress.maxContextLimit
+            : subagent
+              ? config.compress.subagentMinContextLimit
+              : config.compress.minContextLimit
     return parseLimitValue(globalLimit)
 }
 

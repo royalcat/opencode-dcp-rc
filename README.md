@@ -113,12 +113,19 @@ Settings → Extensions.
 
 Both context limits accept a token count or a percentage of the model's context
 window; the defaults are `"20%"` and `"80%"`, and `compress.modelMinLimits` /
-`compress.modelMaxLimits` override them per `providerID/modelID`.
+`compress.modelMaxLimits` override them per `providerID/modelID`. Subagent
+sessions use separate cutoffs instead: `compress.subagentMaxContextLimit`
+(default `"90%"`) and `compress.subagentMinContextLimit` (default `"50%"`), with
+`compress.subagentModelMaxLimits` / `compress.subagentModelMinLimits` overriding
+them per `providerID/modelID`. In subagent sessions the normal context limits and
+model overrides are ignored.
 
 The rest of the upstream configuration (strategies, protection lists, subagents)
 still applies, except `compress.mode` and `autoUpdate`, which the fork no longer
-uses. Compress prompt text can be overridden through `dcp-prompts/overrides/`
-when `experimental.customPrompts` is enabled.
+uses. Subagent processing is enabled by default
+(`experimental.allowSubAgents: true`); set it to `false` to leave subagent
+sessions untouched. Compress prompt text can be overridden through
+`dcp-prompts/overrides/` when `experimental.customPrompts` is enabled.
 
 ### Modes
 
@@ -271,7 +278,7 @@ Each level overrides the previous, so project settings take priority over global
     // Experimental settings
     "experimental": {
         // Allow DCP processing in subagent sessions
-        "allowSubAgents": false,
+        "allowSubAgents": true,
         // Enable user-editable prompt overrides under dcp-prompts directories
         // When false (default), prompt override files/directories are ignored
         "customPrompts": false,
@@ -312,6 +319,19 @@ Each level overrides the previous, so project settings take priority over global
         // If present, this wins over the global minContextLimit.
         // "modelMinLimits": {
         //     "provider/model": "25%"
+        // },
+        // Separate context cutoffs for subagent sessions. These replace the
+        // normal limits above (including modelMaxLimits/modelMinLimits) in
+        // subagent sessions. Accepts: number or "X%" of model context window.
+        "subagentMaxContextLimit": "90%",
+        "subagentMinContextLimit": "50%",
+        // Optional per-model overrides for the subagent cutoffs.
+        // Example:
+        // "subagentModelMaxLimits": {
+        //     "provider/model": "95%"
+        // },
+        // "subagentModelMinLimits": {
+        //     "provider/model": "60%"
         // },
         // How often the context-limit nudge fires (1 = every fetch, 5 = every 5th)
         "nudgeFrequency": 5,

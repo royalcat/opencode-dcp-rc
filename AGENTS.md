@@ -188,6 +188,12 @@ check, typecheck, build, test, `npm audit`.
     wasted). This is why `turn-nudge.ts` fires at user turns over `minContextLimit`.
     `tests/prompts.test.ts` asserts the guidance with non-pinning regexes; keep the
     wording selection-only (the model passes IDs, never summaries).
+15. Subagent processing is enabled by default (`experimental.allowSubAgents: true`).
+    Subagent sessions resolve their context cutoffs independently:
+    `compress.subagentMaxContextLimit` / `subagentMinContextLimit` (defaults
+    `"90%"` / `"50%"`), overridden per model by `subagentModelMaxLimits` /
+    `subagentModelMinLimits`; normal context limits and model maps are ignored in
+    subagent sessions.
 
 ## Explore later
 

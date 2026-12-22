@@ -10,6 +10,8 @@ import { getCurrentTokenUsage } from "../lib/token-utils"
 function buildConfig(
     maxContextLimit: number | `${number}%`,
     minContextLimit: number | `${number}%` = 1,
+    subagentMaxContextLimit: number | `${number}%` = maxContextLimit,
+    subagentMinContextLimit: number | `${number}%` = minContextLimit,
 ): PluginConfig {
     return {
         enabled: true,
@@ -36,6 +38,8 @@ function buildConfig(
             summaryBuffer: true,
             maxContextLimit,
             minContextLimit,
+            subagentMaxContextLimit,
+            subagentMinContextLimit,
             nudgeFrequency: 5,
             iterationNudgeThreshold: 15,
             nudgeForce: "soft",
@@ -343,4 +347,52 @@ test("isContextOverLimits resolves percentage limits against the model context w
 
     assert.equal(unknownWindow.overMaxLimit, false)
     assert.equal(unknownWindow.overMinLimit, true)
+})
+
+test("subagent sessions use subagent cutoffs instead of normal limits", () => {
+    const messages = buildCompactedMessages()
+    messages.push(buildPostCompactionAssistantMessage())
+
+    const state = createSessionState()
+    state.lastCompaction = 2
+    state.isSubAgent = true
+    state.modelContextLimit = 100000
+
+    const config = buildConfig("1%", "1%", "50%", "30%")
+    config.compress.modelMaxLimits = { "provider/model": "1%" }
+    config.compress.modelMinLimits = { "provider/model": "1%" }
+
+    const underSubagentLimits = isContextOverLimits(config, state, "provider", "model", messages)
+    assert.equal(underSubagentLimits.overMaxLimit, false)
+    assert.equal(underSubagentLimits.overMinLimit, false)
+
+    const overSubagentLimits = isContextOverLimits(
+        buildConfig("1%", "1%", "3%", "3%"),
+        state,
+        "provider",
+        "model",
+        messages,
+    )
+    assert.equal(overSubagentLimits.overMaxLimit, true)
+    assert.equal(overSubagentLimits.overMinLimit, true)
+})
+
+test("subagent per-model overrides win over subagent cutoffs and normal model limits", () => {
+    const messages = buildCompactedMessages()
+    messages.push(buildPostCompactionAssistantMessage())
+
+    const state = createSessionState()
+    state.lastCompaction = 2
+    state.isSubAgent = true
+    state.modelContextLimit = 100000
+
+    const config = buildConfig("80%", "20%", "90%", "50%")
+    config.compress.modelMaxLimits = { "provider/model": "1%" }
+    config.compress.modelMinLimits = { "provider/model": "1%" }
+    config.compress.subagentModelMaxLimits = { "provider/model": "3%" }
+    config.compress.subagentModelMinLimits = { "provider/model": 3500 }
+
+    const limits = isContextOverLimits(config, state, "provider", "model", messages)
+    assert.equal(limits.overMaxLimit, true)
+    assert.equal(limits.overMinLimit, false)
 })

@@ -30,6 +30,8 @@ function buildConfig(): PluginConfig {
             summaryBuffer: true,
             maxContextLimit: 0,
             minContextLimit: 0,
+            subagentMaxContextLimit: 0,
+            subagentMinContextLimit: 0,
             nudgeFrequency: 1,
             iterationNudgeThreshold: 1,
             nudgeForce: "strong",

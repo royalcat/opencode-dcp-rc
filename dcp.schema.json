@@ -86,7 +86,7 @@
             "properties": {
                 "allowSubAgents": {
                     "type": "boolean",
-                    "default": false,
+                    "default": true,
                     "description": "Allow DCP processing in subagent sessions"
                 },
                 "customPrompts": {
@@ -96,7 +96,7 @@
                 }
             },
             "default": {
-                "allowSubAgents": false,
+                "allowSubAgents": true,
                 "customPrompts": false
             }
         },
@@ -182,6 +182,32 @@
                         }
                     ]
                 },
+                "subagentMaxContextLimit": {
+                    "description": "Soft upper threshold for subagent sessions. Used instead of maxContextLimit and modelMaxLimits in subagent sessions. Accepts number or \"X%\" of the model context window.",
+                    "default": "90%",
+                    "oneOf": [
+                        {
+                            "type": "number"
+                        },
+                        {
+                            "type": "string",
+                            "pattern": "^\\d+(?:\\.\\d+)?%$"
+                        }
+                    ]
+                },
+                "subagentMinContextLimit": {
+                    "description": "Soft lower threshold for reminder nudges in subagent sessions. Used instead of minContextLimit and modelMinLimits in subagent sessions. Accepts number or \"X%\" of the model context window.",
+                    "default": "50%",
+                    "oneOf": [
+                        {
+                            "type": "number"
+                        },
+                        {
+                            "type": "string",
+                            "pattern": "^\\d+(?:\\.\\d+)?%$"
+                        }
+                    ]
+                },
                 "modelMaxLimits": {
                     "description": "Per-model override for maxContextLimit by exact provider/model key. If set, this takes priority over the global maxContextLimit.",
                     "type": "object",
@@ -199,6 +225,36 @@
                 },
                 "modelMinLimits": {
                     "description": "Per-model override for minContextLimit by exact provider/model key. If set, this takes priority over the global minContextLimit.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "oneOf": [
+                            {
+                                "type": "number"
+                            },
+                            {
+                                "type": "string",
+                                "pattern": "^\\d+(?:\\.\\d+)?%$"
+                            }
+                        ]
+                    }
+                },
+                "subagentModelMaxLimits": {
+                    "description": "Per-model override for subagentMaxContextLimit by exact provider/model key. Only used in subagent sessions; takes priority over subagentMaxContextLimit.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "oneOf": [
+                            {
+                                "type": "number"
+                            },
+                            {
+                                "type": "string",
+                                "pattern": "^\\d+(?:\\.\\d+)?%$"
+                            }
+                        ]
+                    }
+                },
+                "subagentModelMinLimits": {
+                    "description": "Per-model override for subagentMinContextLimit by exact provider/model key. Only used in subagent sessions; takes priority over subagentMinContextLimit.",
                     "type": "object",
                     "additionalProperties": {
                         "oneOf": [
@@ -265,6 +321,8 @@
                 "summaryBuffer": true,
                 "maxContextLimit": "80%",
                 "minContextLimit": "20%",
+                "subagentMaxContextLimit": "90%",
+                "subagentMinContextLimit": "50%",
                 "nudgeFrequency": 5,
                 "iterationNudgeThreshold": 15,
                 "nudgeForce": "soft",

@@ -29,6 +29,10 @@ export interface CompressConfig {
     minContextLimit: number | `${number}%`
     modelMaxLimits?: Record<string, number | `${number}%`>
     modelMinLimits?: Record<string, number | `${number}%`>
+    subagentMaxContextLimit: number | `${number}%`
+    subagentMinContextLimit: number | `${number}%`
+    subagentModelMaxLimits?: Record<string, number | `${number}%`>
+    subagentModelMinLimits?: Record<string, number | `${number}%`>
     nudgeFrequency: number
     iterationNudgeThreshold: number
     nudgeForce: "strong" | "soft"
@@ -136,6 +140,10 @@ export const VALID_CONFIG_KEYS = new Set([
     "compress.minContextLimit",
     "compress.modelMaxLimits",
     "compress.modelMinLimits",
+    "compress.subagentMaxContextLimit",
+    "compress.subagentMinContextLimit",
+    "compress.subagentModelMaxLimits",
+    "compress.subagentModelMinLimits",
     "compress.nudgeFrequency",
     "compress.iterationNudgeThreshold",
     "compress.nudgeForce",
@@ -165,7 +173,12 @@ function getConfigKeyPaths(obj: Record<string, any>, prefix = ""): string[] {
         keys.push(fullKey)
 
         // model*Limits are dynamic maps keyed by providerID/modelID; do not recurse into arbitrary IDs.
-        if (fullKey === "compress.modelMaxLimits" || fullKey === "compress.modelMinLimits") {
+        if (
+            fullKey === "compress.modelMaxLimits" ||
+            fullKey === "compress.modelMinLimits" ||
+            fullKey === "compress.subagentModelMaxLimits" ||
+            fullKey === "compress.subagentModelMinLimits"
+        ) {
             continue
         }
 
@@ -512,7 +525,11 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
             }
 
             const validateModelLimits = (
-                key: "compress.modelMaxLimits" | "compress.modelMinLimits",
+                key:
+                    | "compress.modelMaxLimits"
+                    | "compress.modelMinLimits"
+                    | "compress.subagentModelMaxLimits"
+                    | "compress.subagentModelMinLimits",
                 limits: unknown,
             ): void => {
                 if (limits === undefined) {
@@ -550,8 +567,24 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 validateLimitValue("compress.minContextLimit", compress.minContextLimit)
             }
 
+            if (compress.subagentMaxContextLimit !== undefined) {
+                validateLimitValue(
+                    "compress.subagentMaxContextLimit",
+                    compress.subagentMaxContextLimit,
+                )
+            }
+
+            if (compress.subagentMinContextLimit !== undefined) {
+                validateLimitValue(
+                    "compress.subagentMinContextLimit",
+                    compress.subagentMinContextLimit,
+                )
+            }
+
             validateModelLimits("compress.modelMaxLimits", compress.modelMaxLimits)
             validateModelLimits("compress.modelMinLimits", compress.modelMinLimits)
+            validateModelLimits("compress.subagentModelMaxLimits", compress.subagentModelMaxLimits)
+            validateModelLimits("compress.subagentModelMinLimits", compress.subagentModelMinLimits)
 
             const validValues = ["ask", "allow", "deny"]
             if (compress.permission !== undefined && !validValues.includes(compress.permission)) {
@@ -718,7 +751,7 @@ const defaultConfig: PluginConfig = {
         turns: 4,
     },
     experimental: {
-        allowSubAgents: false,
+        allowSubAgents: true,
         customPrompts: false,
     },
     protectedFilePatterns: [],
@@ -729,6 +762,8 @@ const defaultConfig: PluginConfig = {
         summaryBuffer: true,
         maxContextLimit: "80%",
         minContextLimit: "20%",
+        subagentMaxContextLimit: "90%",
+        subagentMinContextLimit: "50%",
         nudgeFrequency: 5,
         iterationNudgeThreshold: 15,
         nudgeForce: "soft",
@@ -937,6 +972,10 @@ function mergeCompress(
         minContextLimit: override.minContextLimit ?? base.minContextLimit,
         modelMaxLimits: override.modelMaxLimits ?? base.modelMaxLimits,
         modelMinLimits: override.modelMinLimits ?? base.modelMinLimits,
+        subagentMaxContextLimit: override.subagentMaxContextLimit ?? base.subagentMaxContextLimit,
+        subagentMinContextLimit: override.subagentMinContextLimit ?? base.subagentMinContextLimit,
+        subagentModelMaxLimits: override.subagentModelMaxLimits ?? base.subagentModelMaxLimits,
+        subagentModelMinLimits: override.subagentModelMinLimits ?? base.subagentModelMinLimits,
         nudgeFrequency: override.nudgeFrequency ?? base.nudgeFrequency,
         iterationNudgeThreshold: override.iterationNudgeThreshold ?? base.iterationNudgeThreshold,
         nudgeForce: override.nudgeForce ?? base.nudgeForce,
@@ -987,6 +1026,8 @@ function deepCloneConfig(config: PluginConfig): PluginConfig {
             ...config.compress,
             modelMaxLimits: { ...config.compress.modelMaxLimits },
             modelMinLimits: { ...config.compress.modelMinLimits },
+            subagentModelMaxLimits: { ...config.compress.subagentModelMaxLimits },
+            subagentModelMinLimits: { ...config.compress.subagentModelMinLimits },
             protectedTools: [...config.compress.protectedTools],
         },
         strategies: {
