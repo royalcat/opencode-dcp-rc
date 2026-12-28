@@ -8,6 +8,7 @@ import {
 } from "../subagents/subagent-results"
 import { fetchSessionMessages } from "./search"
 import type { SearchContext, SelectionResolution } from "./types"
+import { stringifyWithoutMedia } from "../stringify"
 
 export function appendProtectedPromptInfo(
     summary: string,
@@ -103,7 +104,7 @@ export async function appendProtectedTools(
                         output =
                             typeof part.state.output === "string"
                                 ? part.state.output
-                                : JSON.stringify(part.state.output)
+                                : stringifyWithoutMedia(part.state.output)
                     }
 
                     if (

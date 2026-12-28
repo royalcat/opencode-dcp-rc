@@ -75,6 +75,44 @@ test("Code Mode protections survive caching, strategy selection, and compression
     assert.deepEqual([...state.prune.tools.keys()], ["first", "second", "failed"])
 })
 
+test("protected tool outputs are kept without encoded files", async () => {
+    const payload = "A".repeat(100_000)
+    const messages = [
+        {
+            info: { id: "shot", role: "assistant", time: { created: 1 } },
+            parts: [
+                {
+                    type: "tool",
+                    tool: "read",
+                    callID: "shot",
+                    state: {
+                        status: "completed",
+                        input: { path: "/project/protected.txt" },
+                        output: [
+                            { type: "text", text: "PROTECTED_OUTPUT" },
+                            { type: "file", uri: `data:image/png;base64,${payload}` },
+                        ],
+                    },
+                },
+            ],
+        },
+    ] as unknown as WithParts[]
+    const context = buildSearchContext(createSessionState(), messages)
+    const boundary = { kind: "message" as const, rawIndex: 0, messageId: "shot" }
+    const summary = await appendProtectedTools(
+        {},
+        createSessionState(),
+        false,
+        "SUMMARY",
+        resolveSelection(context, config, boundary, boundary),
+        context,
+        ["read"],
+    )
+    assert.match(summary, /PROTECTED_OUTPUT/)
+    assert.match(summary, /\[image\/png omitted\]/)
+    assert.ok(!summary.includes(payload))
+})
+
 test("Code Mode honors protected tool names as well as file paths", () => {
     const metadata = { toolCalls: [{ tool: "skill", input: { name: "example" } }] }
     assert.equal(isToolProtected("execute", {}, ["skill"], [], metadata), true)

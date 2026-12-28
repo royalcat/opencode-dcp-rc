@@ -1,5 +1,6 @@
 import type { WithParts } from "../state"
 import { formatBlockRef, formatMessageRef, parseBoundaryId, type IdFormat } from "../message-ids"
+import { stringifyWithoutMedia } from "../stringify"
 
 /**
  * Marker embedded in the hidden summary prompt so the plugin can recognize its
@@ -65,7 +66,7 @@ function stringify(value: unknown): string {
         return value
     }
     try {
-        return JSON.stringify(value, null, 2)
+        return stringifyWithoutMedia(value, 2)
     } catch {
         return String(value)
     }
@@ -91,7 +92,8 @@ function readToolState(part: any): {
 
 /**
  * Serialize one conversation message into plain text for the hidden summary
- * request. Binary/file payloads are intentionally omitted.
+ * request. Binary/file payloads are intentionally omitted, including those inside
+ * tool results.
  */
 export function serializeMessageForSummary(message: WithParts, selector: string): string {
     const role = message.info?.role ?? "unknown"
