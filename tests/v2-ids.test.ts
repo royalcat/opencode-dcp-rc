@@ -185,6 +185,7 @@ test("V2 prompt defaults, schemas and reloads describe compact IDs", () => {
     assert.match(tool.description, /@4@-@8@/)
     assert.doesNotMatch(tool.description, /mNNNN|m000\d|dcp-message-id|XML/)
     assert.match(tool.args.ids.description, /Each item becomes one summary/)
+    assert.match(tool.args.ids.description, /separate item for each distinct task or topic/)
 
     const overrides = join(process.env.OPENCODE_CONFIG_DIR!, "dcp-prompts", "overrides")
     mkdirSync(overrides, { recursive: true })

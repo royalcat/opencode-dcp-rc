@@ -111,6 +111,12 @@ test("prompt store exposes bundled rc compress prompt", () => {
         assert.match(runtimePrompts.compressRc, /Compress stale conversation messages/i)
         assert.match(runtimePrompts.compressRc, /block IDs/i)
         assert.match(runtimePrompts.compressRc, /generated automatically during this tool call/i)
+        assert.match(runtimePrompts.compressRc, /one compress call with multiple `ids`\s+items/i)
+        assert.match(runtimePrompts.compressRc, /separate item for each task/i)
+        assert.match(
+            runtimePrompts.compressRc,
+            /do not merge unrelated tasks into one broad range/i,
+        )
     } finally {
         fixture.cleanup()
     }

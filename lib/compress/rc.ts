@@ -222,7 +222,7 @@ export function createRcCompressTool(ctx: ToolContext): ReturnType<typeof tool> 
             ids: tool.schema
                 .array(tool.schema.string())
                 .describe(
-                    "The injected message or block IDs, or inclusive ranges, to compress. Each item becomes one summary.",
+                    "The injected message or block IDs, or inclusive ranges, to compress. Each item becomes one summary; use a separate item for each distinct task or topic instead of merging unrelated tasks into one range.",
                 ),
         },
         async execute(args, toolCtx) {

@@ -14,7 +14,7 @@ import { buildCompressedBlockGuidance } from "../prompts/extensions/nudge"
 const COMPRESS_SNIPPET = [
     "Compress the significant completed conversation content into high-fidelity technical summaries.",
     "Find the most significant completed content that can be compressed, preserve all critical implementation details, and choose safe targets.",
-    "Prefer one broad selection. Use more than one compress call only for independent selections, and never call compress in parallel.",
+    "Batch selections into one compress call, using a separate `ids` item for each distinct task or topic instead of merging them into one range, and never call compress in parallel.",
     "Return after compressing with a brief explanation of what content was compressed.",
 ].join("\n\n")
 

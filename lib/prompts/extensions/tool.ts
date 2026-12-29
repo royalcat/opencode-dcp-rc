@@ -17,5 +17,5 @@ THE FORMAT OF COMPRESS
 }
 \`\`\`
 
-Examples: \`{"ids": ["${range}", "${single}"]}\` creates one summary for the range and a separate summary for the single message. \`{"ids": ["${block}"]}\` merges an existing compressed block into a new summary.`
+Examples: \`{"ids": ["${range}", "${single}"]}\` creates one summary for the range and a separate summary for the single message; use separate items for distinct tasks or topics instead of merging them into one range. \`{"ids": ["${block}"]}\` merges an existing compressed block into a new summary.`
 }

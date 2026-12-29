@@ -13,10 +13,13 @@ the range and one for the single message.
 
 Use only IDs visible in the conversation. A compressed block (${block}) can be
 used as a boundary: including it merges its summary into the new one and retires
-the old block. Prefer one broad, comprehensive selection of stale or resolved
-messages over several small calls. Do not compress messages whose exact code,
-errors, or file contents may still be needed in the immediate next steps; do not
-compress work that is still active.
+the old block. Batch selections into one compress call with multiple \`ids\`
+items rather than several small calls. When stale content spans distinct tasks
+or topics, send a separate item for each task so each gets its own focused
+summary; do not merge unrelated tasks into one broad range. A single broad
+range is only appropriate when the messages form one coherent chapter. Do not
+compress messages whose exact code, errors, or file contents may still be needed
+in the immediate next steps; do not compress work that is still active.
 
 Prefer to call it right after a user message that starts new work, when earlier
 ranges are clearly closed. If the current task is simply ending with no follow-up
