@@ -191,7 +191,7 @@ check, typecheck, build, test, `npm audit`.
 15. Subagent processing is enabled by default (`experimental.allowSubAgents: true`).
     Subagent sessions resolve their context cutoffs independently:
     `compress.subagentMaxContextLimit` / `subagentMinContextLimit` (defaults
-    `"90%"` / `"50%"`), overridden per model by `subagentModelMaxLimits` /
+    `"80%"` / `"40%"`), overridden per model by `subagentModelMaxLimits` /
     `subagentModelMinLimits`; normal context limits and model maps are ignored in
     subagent sessions.
 

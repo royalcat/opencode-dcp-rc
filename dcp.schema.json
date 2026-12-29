@@ -184,7 +184,7 @@
                 },
                 "subagentMaxContextLimit": {
                     "description": "Soft upper threshold for subagent sessions. Used instead of maxContextLimit and modelMaxLimits in subagent sessions. Accepts number or \"X%\" of the model context window.",
-                    "default": "90%",
+                    "default": "80%",
                     "oneOf": [
                         {
                             "type": "number"
@@ -197,7 +197,7 @@
                 },
                 "subagentMinContextLimit": {
                     "description": "Soft lower threshold for reminder nudges in subagent sessions. Used instead of minContextLimit and modelMinLimits in subagent sessions. Accepts number or \"X%\" of the model context window.",
-                    "default": "50%",
+                    "default": "40%",
                     "oneOf": [
                         {
                             "type": "number"
@@ -321,8 +321,8 @@
                 "summaryBuffer": true,
                 "maxContextLimit": "80%",
                 "minContextLimit": "20%",
-                "subagentMaxContextLimit": "90%",
-                "subagentMinContextLimit": "50%",
+                "subagentMaxContextLimit": "80%",
+                "subagentMinContextLimit": "40%",
                 "nudgeFrequency": 5,
                 "iterationNudgeThreshold": 15,
                 "nudgeForce": "soft",

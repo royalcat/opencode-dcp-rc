@@ -115,7 +115,7 @@ Both context limits accept a token count or a percentage of the model's context
 window; the defaults are `"20%"` and `"80%"`, and `compress.modelMinLimits` /
 `compress.modelMaxLimits` override them per `providerID/modelID`. Subagent
 sessions use separate cutoffs instead: `compress.subagentMaxContextLimit`
-(default `"90%"`) and `compress.subagentMinContextLimit` (default `"50%"`), with
+(default `"80%"`) and `compress.subagentMinContextLimit` (default `"40%"`), with
 `compress.subagentModelMaxLimits` / `compress.subagentModelMinLimits` overriding
 them per `providerID/modelID`. In subagent sessions the normal context limits and
 model overrides are ignored.
@@ -323,15 +323,15 @@ Each level overrides the previous, so project settings take priority over global
         // Separate context cutoffs for subagent sessions. These replace the
         // normal limits above (including modelMaxLimits/modelMinLimits) in
         // subagent sessions. Accepts: number or "X%" of model context window.
-        "subagentMaxContextLimit": "90%",
-        "subagentMinContextLimit": "50%",
+        "subagentMaxContextLimit": "80%",
+        "subagentMinContextLimit": "40%",
         // Optional per-model overrides for the subagent cutoffs.
         // Example:
         // "subagentModelMaxLimits": {
-        //     "provider/model": "95%"
+        //     "provider/model": "85%"
         // },
         // "subagentModelMinLimits": {
-        //     "provider/model": "60%"
+        //     "provider/model": "50%"
         // },
         // How often the context-limit nudge fires (1 = every fetch, 5 = every 5th)
         "nudgeFrequency": 5,

@@ -65,6 +65,6 @@ test("default config enables subagents with larger subagent cutoffs", () => {
     assert.equal(config.experimental.allowSubAgents, true)
     assert.equal(config.compress.maxContextLimit, "80%")
     assert.equal(config.compress.minContextLimit, "20%")
-    assert.equal(config.compress.subagentMaxContextLimit, "90%")
-    assert.equal(config.compress.subagentMinContextLimit, "50%")
+    assert.equal(config.compress.subagentMaxContextLimit, "80%")
+    assert.equal(config.compress.subagentMinContextLimit, "40%")
 })
