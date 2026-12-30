@@ -25,9 +25,9 @@ default) controls this cleanup layer; injection itself stays fixed.
 - **The model selects; the plugin compresses.** `compress` takes only message IDs,
   block IDs, or inclusive ranges — for example
   `{ "ids": ["m0004-m0008", "m0011"] }` — never summary text. The plugin produces
-  one summary per selection with a dedicated prompt through your existing provider,
-  so compression follows a fixed, repeatable format instead of depending on what
-  the chat model would write inside the tool call.
+  one summary per selection, each in its own dedicated request through your existing
+  provider, so compression follows a fixed, repeatable format instead of depending on
+  what the chat model would write inside the tool call.
 
 - **OpenCode V2 only.** No V1 support and no upstream `range`/`message` modes.
 

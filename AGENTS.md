@@ -5,7 +5,7 @@ Working notes for agents and developers in this repository.
 ## Project
 
 - `@royalcat/opencode-dcp-rc` is a fork of [DCP](https://github.com/Tarquinen/opencode-dynamic-context-pruning)
-  (upstream v3.2.0, commit `f8232fde`), maintained by RoyalCat. Current version: **4.7.0**.
+  (upstream v3.2.0, commit `f8232fde`), maintained by RoyalCat. Current version: **4.7.1**.
 - `rc` = **RoyalCat** (fork owner initials). It is _not_ "release candidate": do not
   name versions `x.y.z-rc.N`.
 - Purpose: Make a fully local OpenCode **V2** plugin, with the plugin's internals invisible to the user.
@@ -72,14 +72,18 @@ check, typecheck, build, test, `npm audit`.
    reused, so reverted/deleted messages and BLOCKED user messages leave holes in the
    visible numbering; the model must not guess across a hole.
 3. `lib/compress/rc.ts` resolves the selectors, validates non-overlap and block
-   coverage, then performs a hidden **synchronous** `ctx.session.generate()` carrying
-   the marker `[[DCP-RC-SUMMARY:<callId>]]` at the end of the prompt (detection scans
-   the whole text; the stable prefix lets retried or repeated requests reuse provider
-   prefix caching). The call id attributes provider telemetry back to the request.
-   There is no deferred/idle path: if generation fails, the tool call fails and the
-   selection stays untouched. Invalid boundaries fail before any request and return
-   an actionable error: the reason (never assigned / removed from context / user
-   message) plus the nearest selectable message refs and active block refs.
+   coverage, then sends one hidden **synchronous** `ctx.session.generate()` per
+   selection item, sequentially, so each request carries only that segment and splits
+   input tokens. Each prompt carries the marker `[[DCP-RC-SUMMARY:<callId>]]` at the
+   end (detection scans the whole text; the stable prefix lets retried or repeated
+   requests reuse provider prefix caching). The call id attributes provider telemetry
+   back to the request. Missing or empty summaries are retried per selector (up to 2
+   retries). If one item's request fails, successful summaries still apply and the
+   failed selector is reported as not compressed; if no usable summaries remain, the
+   tool call fails and the selection stays untouched. Invalid boundaries fail before
+   any request and return an actionable error: the reason (never assigned / removed
+   from context / user message) plus the nearest selectable message refs and active
+   block refs.
 4. `session.hook("generate")` in `lib/v2/index.ts` detects the marker and strips the
    session message context from that transient request. The host system prompt remains
    attached (byte-identical prefix of the main request, so providers with prefix caching
@@ -90,7 +94,7 @@ check, typecheck, build, test, `npm audit`.
    classifies a tool-less request as coming from outside OpenCode and answers it with
    `403 FreeTierError: OpenCode's free tier can only be used from within OpenCode`. Tools
    stay invisible to the user either way (the hidden request is never stored or shown).
-5. The reply is parsed into `SLEEV-SUMMARY <selector>` sections, protected content
+5. Each reply is parsed for its `SLEEV-SUMMARY <selector>` section, protected content
    (`compress.protectedTools`, `compress.protectedFilePatterns`,
    `compress.protectTags`) is appended, and the results are applied to state and
    persisted; later context hooks replace those messages in outgoing requests.
@@ -201,12 +205,16 @@ Open items from the 2026-10-13 compression-cost investigation (a live 4-selector
 compression billed 3 × ~149K-token hidden requests). Only the callId marker placement
 was fixed; the rest is deliberately deferred.
 
-- **Retry re-sends the whole batch.** `generateSummaries` (hardcoded 2 retries) re-sends
-  every selector when a reply parses into no sections, so a format-failing model triples
-  the request cost. Consider logging a bounded reply preview (debug) on missing/empty
-  sections to learn why parsing failed, and tolerating common header variants that
-  currently fail: en/em dash (`–`), spaces around the range separator, `SLEEV-SUMMARY:`
-  with a colon, bold/backticked/quoted headers.
+- **Retry cost per selector.** `generateSummaries` hardcodes 2 retries per selector, so a
+  format-failing model can still send the same selector three times. Consider logging a
+  bounded reply preview (debug) on missing/empty sections to learn why parsing failed,
+  and tolerating common header variants that currently fail: en/em dash (`–`), spaces
+  around the range separator, `SLEEV-SUMMARY:` with a colon, bold/backticked/quoted
+  headers.
+- **Parallel summary requests.** Summary requests are currently sent sequentially, one
+  per `ids` item, to split input tokens. Running them in parallel could reduce latency
+  for multi-selector calls, but risks provider rate limits and needs concurrency limits
+  and deterministic result ordering; possible future opt-in feature.
 - **Reasoning inflation.** `serializeMessageForSummary` embeds stored `[reasoning]` parts
   (31.4K of a 115.4K batch in the observed case) while `block.compressedTokens` excludes
   them, so panels understate the hidden request. Candidate: `compress.includeReasoning`

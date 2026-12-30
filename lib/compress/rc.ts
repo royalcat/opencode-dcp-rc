@@ -1,5 +1,5 @@
 import { tool } from "@opencode-ai/plugin"
-import type { ToolContext, SelectionResolution } from "./types"
+import type { ToolContext, SelectionResolution, GenerateSummaryResult } from "./types"
 import type { WithParts } from "../state"
 import { formatBlockRef, formatMessageRef, parseBoundaryId, type IdFormat } from "../message-ids"
 import {
@@ -259,18 +259,20 @@ export function createRcCompressTool(ctx: ToolContext): ReturnType<typeof tool> 
                 priorSummaries: plan.priorSummaries,
             }))
 
-            const { text, usage } = await generateSummaries(ctx, sessionID, segments)
+            const {
+                sections: accepted,
+                usage,
+                failures,
+            } = await generateSummaries(ctx, sessionID, segments)
             ctx.state.stats.compressionUsage = addCompressionUsageTotals(
                 ctx.state.stats.compressionUsage,
                 usage,
             )
             await saveSessionState(ctx.state, ctx.logger)
-            const accepted = await resolveAcceptedSections(
-                ctx,
-                plans.map((plan) => plan.selector.selector),
-                text,
-            )
             if (accepted.length === 0) {
+                if (failures.length > 0) {
+                    throw failures[0]!.error
+                }
                 throw new Error("summary reply contained no usable sections")
             }
 
@@ -302,74 +304,83 @@ export function createRcCompressTool(ctx: ToolContext): ReturnType<typeof tool> 
     })
 }
 
+interface SummaryRequestFailure {
+    selector: string
+    error: Error
+}
+
 async function generateSummaries(
     ctx: ToolContext,
     sessionID: string,
     segments: SummarySegment[],
-): Promise<{ text: string; usage: CompressionUsageTotals }> {
+): Promise<{
+    sections: SummarySection[]
+    usage: CompressionUsageTotals
+    failures: SummaryRequestFailure[]
+}> {
     let usage = emptyCompressionUsage()
+    const sections: SummarySection[] = []
+    const failures: SummaryRequestFailure[] = []
 
-    const summarize = async (promptSegments: SummarySegment[]): Promise<string> => {
-        const callId = nextSummaryCallId()
-        const prompt = buildSummaryPrompt(promptSegments, ctx.state.idFormat, callId)
-        const result = await ctx.generate({ sessionID, prompt, callId })
-        const text = result.text ?? ""
-        // Provider usage is authoritative; fall back to a local estimate when
-        // the plugin could not observe the underlying model call.
-        usage = addCompressionUsage(
-            usage,
-            result.usage ?? estimatedCompressionUsage(countTokens(prompt), countTokens(text)),
-        )
-        return text
+    // One hidden request per selection item, sent sequentially so each request
+    // carries only its own segment instead of the whole batch.
+    for (const segment of segments) {
+        const selector = segment.selector
+        let accepted: SummarySection | undefined
+        let failedError: Error | undefined
+
+        // Initial request plus up to two retries for missing or empty sections.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const callId = nextSummaryCallId()
+            const prompt = buildSummaryPrompt([segment], ctx.state.idFormat, callId)
+            let result: GenerateSummaryResult
+            try {
+                result = await ctx.generate({ sessionID, prompt, callId })
+            } catch (error) {
+                failedError = error instanceof Error ? error : new Error(String(error))
+                break
+            }
+
+            const text = result.text ?? ""
+            // Provider usage is authoritative; fall back to a local estimate when
+            // the plugin could not observe the underlying model call.
+            usage = addCompressionUsage(
+                usage,
+                result.usage ?? estimatedCompressionUsage(countTokens(prompt), countTokens(text)),
+            )
+            const parsed = parseSummarySections(text, [selector], ctx.state.idFormat)
+            const section = parsed.sections[0]
+            ctx.logger.info("rc summary reply parsed", {
+                selector,
+                attempt: attempt + 1,
+                replyChars: text.length,
+                accepted: section ? selector : "",
+                missing: parsed.missing.join(","),
+                empty: parsed.empty.join(","),
+            })
+            if (section) {
+                accepted = section
+                break
+            }
+        }
+
+        if (accepted) {
+            sections.push(accepted)
+        } else if (failedError) {
+            failures.push({ selector, error: failedError })
+            ctx.logger.warn("rc summary request failed", {
+                selector,
+                error: failedError.message,
+            })
+        } else {
+            ctx.logger.warn("rc compression reply was incomplete", {
+                selector,
+                attempts: 3,
+            })
+        }
     }
 
-    let text = await summarize(segments)
-
-    // One retry for sections the model failed to emit.
-    for (let retry = 0; retry < 2; retry++) {
-        const parsed = parseSummarySections(
-            text,
-            segments.map((segment) => segment.selector),
-            ctx.state.idFormat,
-        )
-        const retrySelectors = [...parsed.missing, ...parsed.empty]
-        if (retrySelectors.length === 0) {
-            break
-        }
-        const retrySegments = segments.filter((segment) =>
-            retrySelectors.includes(segment.selector.toLowerCase()),
-        )
-        if (retrySegments.length === 0) {
-            break
-        }
-        try {
-            text += "\n\n" + (await summarize(retrySegments))
-        } catch {
-            break
-        }
-    }
-    return { text, usage }
-}
-
-async function resolveAcceptedSections(
-    ctx: ToolContext,
-    selectors: string[],
-    text: string,
-): Promise<SummarySection[]> {
-    const parsed = parseSummarySections(text, selectors, ctx.state.idFormat)
-    ctx.logger.info("rc summary reply parsed", {
-        replyChars: text.length,
-        accepted: parsed.sections.map((section) => section.selector).join(","),
-        missing: parsed.missing.join(","),
-        empty: parsed.empty.join(","),
-    })
-    if (parsed.missing.length > 0 || parsed.empty.length > 0) {
-        ctx.logger.warn("rc compression reply was incomplete", {
-            missing: parsed.missing.join(","),
-            empty: parsed.empty.join(","),
-        })
-    }
-    return parsed.sections
+    return { sections, usage, failures }
 }
 
 async function applySummaries(

@@ -104,7 +104,7 @@ function createHarness(
         raw?: WithParts[]
         config?: PluginConfig
         reply?: (prompt: string) => string
-        generateError?: Error
+        generateError?: Error | ((prompt: string) => Error | undefined)
         usage?: CompressionUsage
     } = {},
 ) {
@@ -135,8 +135,12 @@ function createHarness(
         prompts,
         generate: async ({ prompt }) => {
             generateCalls.push(prompt)
-            if (options.generateError) {
-                throw options.generateError
+            const error =
+                typeof options.generateError === "function"
+                    ? options.generateError(prompt)
+                    : options.generateError
+            if (error) {
+                throw error
             }
             return { text: reply(prompt), usage: options.usage }
         },
@@ -342,6 +346,75 @@ test("restoreSummary strips the block header and footer", () => {
     assert.equal(restoreSummary("plain summary"), "plain summary")
 })
 
+test("rc sends one hidden request per selector with only that segment", async () => {
+    const { state, tool, run, generateCalls } = createHarness()
+    const result = await tool.execute({ ids: ["m0001-m0002", "m0003-m0004"] }, run as any)
+
+    assert.equal(result, "Compressed: m0001-m0002, m0003-m0004.")
+    assert.equal(generateCalls.length, 2)
+    assert.match(generateCalls[0]!, /RC-SELECTORS: m0001-m0002\n/)
+    assert.doesNotMatch(generateCalls[0]!, /m0003-m0004/)
+    assert.match(generateCalls[1]!, /RC-SELECTORS: m0003-m0004\n/)
+    assert.doesNotMatch(generateCalls[1]!, /m0001-m0002/)
+    assert.equal(state.prune.messages.blocksById.size, 2)
+    assert.equal(state.stats.compressionUsage.calls, 2)
+    assert.equal(state.stats.compressionUsage.estimatedCalls, 2)
+})
+
+test("rc retries missing or empty summary replies per selector", async () => {
+    let emptyAttempts = 0
+    const { state, tool, run, generateCalls } = createHarness({
+        reply: (prompt) => {
+            const selector = prompt.match(/RC-SELECTORS: ([^\n]+)/)?.[1]?.trim() ?? ""
+            if (selector === "m0003-m0004" && emptyAttempts++ === 0) {
+                return `SLEEV-SUMMARY ${selector}\n   `
+            }
+            return `SLEEV-SUMMARY ${selector}\nSUMMARY ${selector}`
+        },
+    })
+    const result = await tool.execute({ ids: ["m0001-m0002", "m0003-m0004"] }, run as any)
+
+    assert.equal(result, "Compressed: m0001-m0002, m0003-m0004.")
+    assert.equal(generateCalls.length, 3)
+    assert.equal(state.prune.messages.blocksById.size, 2)
+    assert.equal(state.stats.compressionUsage.calls, 3)
+})
+
+test("rc applies successful summaries when another selector request fails", async () => {
+    const { state, tool, run, generateCalls } = createHarness({
+        generateError: (prompt) =>
+            /RC-SELECTORS: m0003-m0004\b/.test(prompt) ? new Error("boom") : undefined,
+    })
+    const result = await tool.execute({ ids: ["m0001-m0002", "m0003-m0004"] }, run as any)
+
+    assert.equal(result, "Compressed: m0001-m0002. Not compressed: m0003-m0004.")
+    assert.equal(generateCalls.length, 2)
+    assert.equal(state.prune.messages.blocksById.size, 1)
+})
+
+test("rc aggregates provider usage across per-selector requests", async () => {
+    const usage: CompressionUsage = {
+        inputTokens: 1200,
+        outputTokens: 80,
+        cacheReadTokens: 300,
+        cacheWriteTokens: 0,
+        reasoningTokens: 12,
+        source: "provider",
+    }
+    const { state, tool, run, generateCalls } = createHarness({ usage })
+
+    await tool.execute({ ids: ["m0001-m0002", "m0003-m0004"] }, run as any)
+
+    assert.equal(generateCalls.length, 2)
+    const totals = state.stats.compressionUsage
+    assert.equal(totals.calls, 2)
+    assert.equal(totals.providerCalls, 2)
+    assert.equal(totals.inputTokens, 2400)
+    assert.equal(totals.outputTokens, 160)
+    assert.equal(totals.cacheReadTokens, 600)
+    assert.equal(totals.reasoningTokens, 24)
+})
+
 test("rc compression generates and applies summaries mid-turn", async () => {
     const { state, tool, run, generateCalls } = createHarness()
     const result = await tool.execute({ ids: ["m0001-m0002"] }, run as any)
@@ -428,9 +501,10 @@ test("rc applies partial summaries and reports the missing selectors", async () 
     assert.match(String(result), /^Compressed: m0001-m0002\./)
     assert.match(String(result), /Not compressed: m0003-m0004\./)
     assert.equal(state.prune.messages.blocksById.size, 1)
-    // One initial attempt plus two retries for the missing selector.
-    assert.equal(state.stats.compressionUsage.calls, 3)
-    assert.equal(state.stats.compressionUsage.estimatedCalls, 3)
+    // One request for the successful selector, plus one initial attempt and two
+    // retries for the missing selector.
+    assert.equal(state.stats.compressionUsage.calls, 4)
+    assert.equal(state.stats.compressionUsage.estimatedCalls, 4)
 })
 
 test("rc appends protected tool outputs to the generated summary", async () => {
