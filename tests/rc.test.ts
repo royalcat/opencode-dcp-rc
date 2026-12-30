@@ -336,6 +336,38 @@ test("rc message serialization keeps user text and tool state", () => {
     assert.match(serialized, /hello\nworld/)
 })
 
+test("rc message serialization omits files inside tool results", () => {
+    const payload = "A".repeat(100_000)
+    const message: WithParts = {
+        info: { id: "a1", role: "assistant" } as any,
+        parts: [
+            {
+                id: "p0",
+                type: "tool",
+                tool: "read",
+                state: {
+                    status: "completed",
+                    input: { path: "/tmp/shot.png" },
+                    output: [
+                        { type: "text", text: "Image read successfully" },
+                        {
+                            type: "file",
+                            uri: `data:image/png;base64,${payload}`,
+                            mime: "image/png",
+                            name: "shot.png",
+                        },
+                    ],
+                },
+            } as any,
+        ],
+    }
+    const serialized = serializeMessageForSummary(message, "m0001")
+    assert.match(serialized, /Image read successfully/)
+    assert.match(serialized, /\[image\/png omitted\]/)
+    assert.match(serialized, /shot\.png/)
+    assert.ok(serialized.length < 1_000)
+})
+
 test("restoreSummary strips the block header and footer", () => {
     assert.equal(
         restoreSummary(

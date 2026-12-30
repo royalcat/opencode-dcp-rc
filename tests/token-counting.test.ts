@@ -172,3 +172,26 @@ test("counting uses the compacted tool placeholder for completed outputs", () =>
     assert.equal(extractCompletedToolOutput(part), COMPACTED_TOOL_OUTPUT_PLACEHOLDER)
     assertCounted(part, [JSON.stringify(input), COMPACTED_TOOL_OUTPUT_PLACEHOLDER])
 })
+
+test("counting ignores encoded files in tool outputs", () => {
+    const data = "A".repeat(100_000)
+    for (const file of [
+        { type: "file", uri: `data:image/png;base64,${data}`, mime: "image/png" },
+        { type: "media", data, mediaType: "image/png" },
+    ]) {
+        const output = [{ type: "text", text: "Image read successfully" }, file]
+        const part = buildToolPart("read", { status: "completed", input: {}, output })
+        assert.match(extractCompletedToolOutput(part)!, /Image read successfully/)
+        assert.ok(countToolTokens(part) < 100)
+        assert.ok(JSON.stringify(output).includes(data), "the original output is not modified")
+    }
+})
+
+test("counting keeps ordinary data fields and remote file links", () => {
+    const output = [
+        { data: "plain value" },
+        { uri: "https://example.com/a.png", mime: "image/png" },
+    ]
+    const part = buildToolPart("custom", { status: "completed", input: {}, output })
+    assertCounted(part, ["{}", JSON.stringify(output)])
+})
